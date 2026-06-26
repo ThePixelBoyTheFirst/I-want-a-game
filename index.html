@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DOOMSCRAWLER</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; background: #000; overflow: hidden;
+    font-family: 'Courier New', monospace; user-select: none;
+  }
+  #gameCanvas { display: block; image-rendering: pixelated; cursor: crosshair; }
+  #hud {
+    position: absolute; bottom: 0; left: 0; width: 100%;
+    pointer-events: none; color: #c0392b; text-shadow: 2px 2px 0 #000;
+  }
+  #hudBar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 30px; background: linear-gradient(to top, #1a0000cc, transparent);
+    font-size: 28px; font-weight: bold; letter-spacing: 2px;
+  }
+  #hudBar span.label { color: #888; font-size: 14px; display:block; }
+  .stat { text-align:center; }
+  #crosshair {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 20px; height: 20px; pointer-events: none;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ''; position: absolute; background: #ff3333;
+  }
+  #crosshair::before { width: 100%; height: 2px; top: 50%; transform: translateY(-50%); }
+  #crosshair::after { width: 2px; height: 100%; left: 50%; transform: translateX(-50%); }
+  #overlay {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    background: rgba(0,0,0,0.92); color: #c0392b; display: flex;
+    flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; z-index: 10;
+  }
+  #overlay h1 {
+    font-size: 64px; letter-spacing: 8px; margin: 0 0 10px 0;
+    text-shadow: 4px 4px 0 #400; color: #e74c3c;
+  }
+  #overlay p { color: #aaa; max-width: 600px; line-height: 1.6; font-size: 14px; }
+  #overlay button {
+    margin-top: 25px; padding: 14px 40px; font-size: 20px; letter-spacing: 3px;
+    background: #c0392b; color: #fff; border: 2px solid #fff; cursor: pointer;
+    font-family: inherit; font-weight: bold;
+  }
+  #overlay button:hover { background: #e74c3c; }
+  #minimap {
+    position: absolute; top: 15px; right: 15px; border: 2px solid #c0392b;
+    background: rgba(0,0,0,0.5);
+  }
+  #killCount {
+    position: absolute; top: 15px; left: 15px; color: #c0392b; font-size: 18px;
+    text-shadow: 2px 2px 0 #000; font-weight: bold;
+  }
+  #flash {
+    position:absolute; top:0; left:0; width:100%; height:100%;
+    background:#ff0000; opacity:0; pointer-events:none; transition: opacity 0.1s;
+  }
+  #msg {
+    position:absolute; top: 40%; left:50%; transform:translate(-50%,-50%);
+    color:#e74c3c; font-size:48px; letter-spacing:6px; text-shadow:3px 3px 0 #000;
+    display:none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<canvas id="minimap" width="150" height="150"></canvas>
+<div id="killCount">KILLS: <span id="killNum">0</span> / <span id="killTotal">0</span></div>
+<div id="crosshair"></div>
+<div id="flash"></div>
+<div id="msg"></div>
+<div id="hud">
+  <div id="hudBar">
+    <div class="stat"><span class="label">HEALTH</span><span id="health">100</span></div>
+    <div class="stat"><span class="label">AMMO</span><span id="ammo">50</span></div>
+    <div class="stat"><span class="label">ARMOR</span><span id="armor">0</span></div>
+  </div>
+</div>
+<div id="overlay">
+  <h1>DOOMSCRAWLER</h1>
+  <p>
+    Click to lock mouse and enter the facility. WASD to move, mouse to look,
+    LEFT CLICK to fire, SHIFT to run, R to reload. Kill every demon before they kill you.
+  </p>
+  <button id="startBtn">ENTER</button>
+</div>
+
+<script>
+(() => {
+"use strict";
+
+// ---------- Canvas setup ----------
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const mapCanvas = document.getElementById('minimap');
+const mapCtx = mapCanvas.getContext('2d');
+let W, H;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- Map ----------
+// 0 = empty, 1-4 = wall types, 5 = door(treated as wall, decorative)
+const MAP = [
+"1111111111111111111111111",
+"1000000000110000000000001",
+"1011110001110001111101101",
+"1010010000000000100001101",
+"1010010111101111100001001",
+"1000000100001000000001001",
+"1111101100001011110001001",
+"1000001000001000010001001",
+"1011101011111000010111101",
+"1010001010000000010100001",
+"1010001010111111110100101",
+"1000001000100000000000101",
+"1110001111100111111110101",
+"1000000000000100000000101",
+"1011111011110100111111101",
+"1010000010000100010000001",
+"1010111010111111010111101",
+"1000100000100000000100001",
+"1111100111100111111100111",
+"1000000100000000001000001",
+"1011110100011111101011101",
+"1010000100010000101010001",
+"1010111100010111101010101",
+"1000001000010000000000101",
+"1111111111111111111111111",
+];
+const MAPH = MAP.length;
+const MAPW = MAP[0].length;
+function tileAt(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  if (ix < 0 || iy < 0 || ix >= MAPW || iy >= MAPH) return 1;
+  const c = MAP[iy][ix];
+  return c === '0' ? 0 : 1;
+}
+
+// ---------- Player ----------
+const player = {
+  x: 3.5, y: 3.5, dir: 0, fov: Math.PI / 3,
+  health: 100, armor: 0, ammo: 50, maxAmmo: 99,
+  speed: 3.2, runMult: 1.7,
+  radius: 0.25,
+};
+
+function findOpenSpot() {
+  for (let y = 1; y < MAPH - 1; y++)
+    for (let x = 1; x < MAPW - 1; x++)
+      if (tileAt(x, y) === 0) return { x: x + 0.5, y: y + 0.5 };
+  return { x: 1.5, y: 1.5 };
+}
+{
+  const spot = findOpenSpot();
+  player.x = spot.x; player.y = spot.y;
+}
+
+// ---------- Input ----------
+const keys = {};
+let mouseDX = 0;
+let pointerLocked = false;
+let firing = false;
+let lastFireTime = 0;
+
+document.addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'KeyR') reload(); });
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+canvas.addEventListener('mousedown', e => { if (e.button === 0) { firing = true; } });
+canvas.addEventListener('mouseup', e => { if (e.button === 0) firing = false; });
+
+document.addEventListener('mousemove', e => {
+  if (pointerLocked) mouseDX += e.movementX;
+});
+
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('startBtn');
+startBtn.addEventListener('click', () => {
+  canvas.requestPointerLock();
+});
+document.addEventListener('pointerlockchange', () => {
+  pointerLocked = document.pointerLockElement === canvas;
+  overlay.style.display = pointerLocked ? 'none' : 'flex';
+});
+canvas.addEventListener('click', () => {
+  if (!pointerLocked) canvas.requestPointerLock();
+});
+
+// ---------- Weapon / ammo ----------
+let reloading = false;
+let reserveAmmo = 150;
+function reload() {
+  if (reloading || player.ammo >= 12) return;
+  if (reserveAmmo <= 0) return;
+  reloading = true;
+  setTimeout(() => {
+    const need = 12 - player.ammo;
+    const take = Math.min(need, reserveAmmo);
+    player.ammo += take;
+    reserveAmmo -= take;
+    reloading = false;
+  }, 900);
+}
+player.ammo = 12;
+
+// ---------- Enemies ----------
+class Enemy {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.health = 60;
+    this.maxHealth = 60;
+    this.alive = true;
+    this.state = 'idle'; // idle, chase, attack, dead
+    this.radius = 0.3;
+    this.speed = 1.4;
+    this.attackCooldown = 0;
+    this.hitFlash = 0;
+    this.deathTimer = 0;
+    this.bobPhase = Math.random() * Math.PI * 2;
+  }
+  update(dt) {
+    if (!this.alive) { this.deathTimer += dt; return; }
+    const dx = player.x - this.x, dy = player.y - this.y;
+    const dist = Math.hypot(dx, dy);
+    if (this.hitFlash > 0) this.hitFlash -= dt;
+
+    if (dist < 8 && hasLineOfSight(this.x, this.y, player.x, player.y)) {
+      this.state = dist < 1.1 ? 'attack' : 'chase';
+    } else if (this.state !== 'idle') {
+      this.state = dist < 8 ? 'chase' : 'idle';
+    }
+
+    if (this.state === 'chase') {
+      const nx = dx / dist, ny = dy / dist;
+      const moveX = nx * this.speed * dt, moveY = ny * this.speed * dt;
+      if (tileAt(this.x + moveX, this.y) === 0) this.x += moveX;
+      if (tileAt(this.x, this.y + moveY) === 0) this.y += moveY;
+    } else if (this.state === 'attack') {
+      this.attackCooldown -= dt;
+      if (this.attackCooldown <= 0) {
+        this.attackCooldown = 1.0;
+        damagePlayer(8 + Math.random() * 7);
+      }
+    }
+  }
+  takeDamage(dmg) {
+    if (!this.alive) return;
+    this.health -= dmg;
+    this.hitFlash = 0.15;
+    if (this.health <= 0) {
+      this.alive = false;
+      this.state = 'dead';
+      killCount++;
+      updateKillHud();
+    }
+  }
+}
+
+let enemies = [];
+let killCount = 0;
+function spawnEnemies(n) {
+  enemies = [];
+  killCount = 0;
+  let placed = 0, attempts = 0;
+  while (placed < n && attempts < 2000) {
+    attempts++;
+    const x = 1 + Math.random() * (MAPW - 2);
+    const y = 1 + Math.random() * (MAPH - 2);
+    if (tileAt(x, y) === 0 && Math.hypot(x - player.x, y - player.y) > 4) {
+      enemies.push(new Enemy(x + 0.5, y + 0.5));
+      placed++;
+    }
+  }
+  document.getElementById('killTotal').textContent = enemies.length;
+  updateKillHud();
+}
+function updateKillHud() {
+  document.getElementById('killNum').textContent = killCount;
+}
+
+function hasLineOfSight(x0, y0, x1, y1) {
+  const steps = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 4);
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+    if (tileAt(x, y) !== 0) return false;
+  }
+  return true;
+}
+
+// ---------- Combat ----------
+function damagePlayer(dmg) {
+  if (player.armor > 0) {
+    const absorbed = Math.min(player.armor, dmg * 0.6);
+    player.armor -= absorbed;
+    dmg -= absorbed;
+  }
+  player.health -= dmg;
+  flashRed();
+  if (player.health <= 0) {
+    player.health = 0;
+    triggerGameOver();
+  }
+}
+function flashRed() {
+  const f = document.getElementById('flash');
+  f.style.opacity = 0.35;
+  setTimeout(() => f.style.opacity = 0, 100);
+}
+
+let gameOver = false;
+let won = false;
+function triggerGameOver() {
+  if (gameOver) return;
+  gameOver = true;
+  showMessage("YOU DIED", "#e74c3c");
+}
+function checkWin() {
+  if (!gameOver && killCount >= enemies.length && enemies.length > 0) {
+    won = true; gameOver = true;
+    showMessage("LEVEL CLEARED", "#2ecc71");
+  }
+}
+function showMessage(text, color) {
+  const m = document.getElementById('msg');
+  m.textContent = text;
+  m.style.color = color;
+  m.style.display = 'block';
+  document.exitPointerLock();
+}
+
+function fireWeapon() {
+  const now = performance.now();
+  if (now - lastFireTime < 220) return;
+  if (player.ammo <= 0 || reloading) return;
+  lastFireTime = now;
+  player.ammo--;
+  recoil = 1;
+  muzzleFlashTimer = 0.06;
+
+  // hitscan against enemies in front
+  const range = 12;
+  let bestDist = range, bestEnemy = null;
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const dx = e.x - player.x, dy = e.y - player.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > range) continue;
+    const angleToEnemy = Math.atan2(dy, dx);
+    let diff = angleToEnemy - player.dir;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    if (Math.abs(diff) < 0.08 && hasLineOfSight(player.x, player.y, e.x, e.y) && dist < bestDist) {
+      bestDist = dist; bestEnemy = e;
+    }
+  }
+  if (bestEnemy) {
+    bestEnemy.takeDamage(18 + Math.random() * 10);
+    checkWin();
+  }
+}
+
+let recoil = 0;
+let muzzleFlashTimer = 0;
+
+// ---------- Raycasting renderer ----------
+const NUM_RAYS_FACTOR = 1; // 1 ray per screen column
+let zBuffer = [];
+
+function castRays() {
+  zBuffer = new Array(W);
+  const halfFov = player.fov / 2;
+  for (let col = 0; col < W; col++) {
+    const rayAngle = player.dir - halfFov + (col / W) * player.fov;
+    const dist = castSingleRay(player.x, player.y, rayAngle, col);
+    zBuffer[col] = dist;
+  }
+}
+
+function castSingleRay(px, py, angle, col) {
+  const sin = Math.sin(angle), cos = Math.cos(angle);
+  let dist = 0;
+  const step = 0.02;
+  let hitWall = false;
+  let wallType = '1';
+  let x = px, y = py;
+  let side = 0; // 0 = x-side (NS wall), 1 = y-side (EW wall)
+  let prevTileX = Math.floor(px), prevTileY = Math.floor(py);
+  while (dist < 20 && !hitWall) {
+    dist += step;
+    x = px + cos * dist;
+    y = py + sin * dist;
+    const tx = Math.floor(x), ty = Math.floor(y);
+    if (tx < 0 || ty < 0 || tx >= MAPW || ty >= MAPH || MAP[ty][tx] !== '0') {
+      hitWall = true;
+      side = (tx !== prevTileX) ? 0 : 1;
+      wallType = (tx >= 0 && ty >= 0 && ty < MAPH && tx < MAPW) ? MAP[ty][tx] : '1';
+    }
+    prevTileX = tx; prevTileY = ty;
+  }
+  // correct fisheye
+  const correctedDist = dist * Math.cos(angle - player.dir);
+
+  if (col % 1 === 0) {
+    renderColumn(col, correctedDist, side, x, y);
+  }
+  return correctedDist;
+}
+
+function renderColumn(col, dist, side, hitX, hitY) {
+  const lineHeight = Math.min(H * 2, H / Math.max(dist, 0.0001));
+  const drawStart = Math.floor((H - lineHeight) / 2 + bobOffset);
+  const drawEnd = Math.floor((H + lineHeight) / 2 + bobOffset);
+
+  // sky / ceiling
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, H / 2);
+  // floor + ceiling are drawn once per frame outside, skip here
+
+  // shading by distance
+  let shade = Math.max(0, 1 - dist / 14);
+  let baseColor;
+  if (side === 0) {
+    baseColor = [120, 30, 30]; // NS walls - darker red
+  } else {
+    baseColor = [150, 45, 25]; // EW walls - brownish red
+  }
+  // checkerboard texture using hitX/hitY fractional part for brick pattern
+  const frac = side === 0 ? hitY - Math.floor(hitY) : hitX - Math.floor(hitX);
+  const brick = (Math.floor(frac * 8) % 2 === 0) ? 0.85 : 1.0;
+  shade *= brick;
+  shade = 0.15 + shade * 0.85;
+
+  const r = Math.floor(baseColor[0] * shade);
+  const g = Math.floor(baseColor[1] * shade);
+  const b = Math.floor(baseColor[2] * shade);
+  ctx.fillStyle = `rgb(${r},${g},${b})`;
+  ctx.fillRect(col, Math.max(0, drawStart), 1, Math.min(H, drawEnd - drawStart));
+}
+
+let bobOffset = 0;
+let bobPhase = 0;
+
+function drawBackground() {
+  // ceiling
+  const ceilGrad = ctx.createLinearGradient(0, 0, 0, H / 2);
+  ceilGrad.addColorStop(0, '#1a0505');
+  ceilGrad.addColorStop(1, '#2e0a0a');
+  ctx.fillStyle = ceilGrad;
+  ctx.fillRect(0, 0, W, H / 2 + bobOffset);
+
+  // floor
+  const floorGrad = ctx.createLinearGradient(0, H / 2, 0, H);
+  floorGrad.addColorStop(0, '#1c1c1c');
+  floorGrad.addColorStop(1, '#3a3a3a');
+  ctx.fillStyle = floorGrad;
+  ctx.fillRect(0, H / 2 + bobOffset, W, H / 2 - bobOffset);
+}
+
+// ---------- Sprite rendering (enemies) ----------
+function drawSprites() {
+  // sort enemies by distance (far to near)
+  const visible = enemies
+    .map(e => {
+      const dx = e.x - player.x, dy = e.y - player.y;
+      return { e, dist: Math.hypot(dx, dy), angle: Math.atan2(dy, dx) };
+    })
+    .filter(o => o.dist < 20)
+    .sort((a, b) => b.dist - a.dist);
+
+  const halfFov = player.fov / 2;
+
+  for (const { e, dist, angle } of visible) {
+    let relAngle = angle - player.dir;
+    while (relAngle > Math.PI) relAngle -= Math.PI * 2;
+    while (relAngle < -Math.PI) relAngle += Math.PI * 2;
+    if (Math.abs(relAngle) > halfFov + 0.3) continue;
+
+    const screenX = (0.5 + relAngle / player.fov) * W;
+    const size = Math.min(H * 1.6, (H / dist) * 1.1);
+
+    // occlusion check via zbuffer
+    const colCheck = Math.floor(screenX);
+    if (colCheck >= 0 && colCheck < W && zBuffer[colCheck] < dist - 0.3) continue;
+
+    const top = H / 2 - size / 2 + bobOffset;
+
+    ctx.save();
+    if (!e.alive) {
+      drawDeadSprite(screenX, top, size, dist);
+    } else {
+      drawAliveSprite(screenX, top, size, dist, e);
+    }
+    ctx.restore();
+  }
+}
+
+function shadeForDist(dist) {
+  return Math.max(0.25, 1 - dist / 16);
+}
+
+function drawAliveSprite(cx, top, size, dist, enemy) {
+  const shade = shadeForDist(dist);
+  const flashBoost = enemy.hitFlash > 0 ? 1.6 : 1.0;
+  const bodyW = size * 0.55;
+
+  // legs
+  ctx.fillStyle = `rgb(${Math.floor(60*shade*flashBoost)},${Math.floor(20*shade)},${Math.floor(20*shade)})`;
+  ctx.fillRect(cx - bodyW * 0.3, top + size * 0.65, bodyW * 0.6, size * 0.35);
+
+  // torso
+  const torsoColor = enemy.hitFlash > 0 ? `rgb(255,80,80)` : `rgb(${Math.floor(140*shade)},${Math.floor(30*shade)},${Math.floor(30*shade)})`;
+  ctx.fillStyle = torsoColor;
+  ctx.beginPath();
+  ctx.ellipse(cx, top + size * 0.45, bodyW * 0.5, size * 0.28, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // head
+  ctx.fillStyle = `rgb(${Math.floor(170*shade)},${Math.floor(60*shade)},${Math.floor(40*shade)})`;
+  ctx.beginPath();
+  ctx.ellipse(cx, top + size * 0.18, bodyW * 0.32, size * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // eyes (glowing)
+  ctx.fillStyle = '#ffdd00';
+  ctx.beginPath();
+  ctx.ellipse(cx - bodyW * 0.14, top + size * 0.16, size * 0.035, size * 0.035, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + bodyW * 0.14, top + size * 0.16, size * 0.035, size * 0.035, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // arms reaching if attacking
+  ctx.fillStyle = `rgb(${Math.floor(110*shade)},${Math.floor(25*shade)},${Math.floor(25*shade)})`;
+  const armSwing = enemy.state === 'attack' ? size * 0.25 : size * 0.1;
+  ctx.fillRect(cx - bodyW * 0.65, top + size * 0.35, bodyW * 0.18, armSwing + size * 0.2);
+  ctx.fillRect(cx + bodyW * 0.47, top + size * 0.35, bodyW * 0.18, armSwing + size * 0.2);
+
+  // health bar
+  if (enemy.health < enemy.maxHealth) {
+    const barW = bodyW * 1.2;
+    ctx.fillStyle = '#330000';
+    ctx.fillRect(cx - barW / 2, top - size * 0.08, barW, size * 0.04);
+    ctx.fillStyle = '#e74c3c';
+    ctx.fillRect(cx - barW / 2, top - size * 0.08, barW * Math.max(0, enemy.health / enemy.maxHealth), size * 0.04);
+  }
+}
+
+function drawDeadSprite(cx, top, size, dist) {
+  const shade = shadeForDist(dist);
+  ctx.fillStyle = `rgb(${Math.floor(90*shade)},${Math.floor(20*shade)},${Math.floor(20*shade)})`;
+  ctx.beginPath();
+  ctx.ellipse(cx, top + size * 0.85, size * 0.4, size * 0.12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = `rgb(${Math.floor(60*shade)},${Math.floor(10*shade)},${Math.floor(10*shade)})`;
+  ctx.beginPath();
+  ctx.ellipse(cx - size*0.12, top + size * 0.85, size * 0.12, size * 0.08, 0.3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ---------- Weapon HUD (gun sprite) ----------
+function drawWeapon(dt) {
+  if (recoil > 0) recoil = Math.max(0, recoil - dt * 6);
+  if (muzzleFlashTimer > 0) muzzleFlashTimer -= dt;
+
+  const gunW = W * 0.32, gunH = H * 0.42;
+  const gx = W / 2 - gunW / 2 + (mouseSwayX);
+  const gy = H - gunH * 0.78 + recoil * 30 + (mouseSwayY) + bobOffset * 0.3;
+
+  ctx.save();
+  // gun body
+  ctx.fillStyle = '#2b2b2b';
+  ctx.fillRect(gx + gunW * 0.35, gy, gunW * 0.3, gunH * 0.55);
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(gx + gunW * 0.32, gy + gunH * 0.5, gunW * 0.36, gunH * 0.45);
+  // barrel
+  ctx.fillStyle = '#3d3d3d';
+  ctx.fillRect(gx + gunW * 0.42, gy - gunH * 0.18, gunW * 0.16, gunH * 0.25);
+
+  // muzzle flash
+  if (muzzleFlashTimer > 0) {
+    ctx.fillStyle = `rgba(255, 220, 80, ${muzzleFlashTimer / 0.06})`;
+    ctx.beginPath();
+    ctx.ellipse(gx + gunW * 0.5, gy - gunH * 0.2, gunW * 0.22, gunH * 0.14, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+let mouseSwayX = 0, mouseSwayY = 0;
+
+// ---------- Minimap ----------
+function drawMinimap() {
+  const scale = mapCanvas.width / MAPW;
+  mapCtx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+  mapCtx.fillStyle = 'rgba(20,0,0,0.6)';
+  mapCtx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+  for (let y = 0; y < MAPH; y++) {
+    for (let x = 0; x < MAPW; x++) {
+      if (MAP[y][x] !== '0') {
+        mapCtx.fillStyle = '#8b1a1a';
+        mapCtx.fillRect(x * scale, y * scale, scale, scale);
+      }
+    }
+  }
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    mapCtx.fillStyle = '#ffcc00';
+    mapCtx.beginPath();
+    mapCtx.arc(e.x * scale, e.y * scale, 2, 0, Math.PI * 2);
+    mapCtx.fill();
+  }
+  mapCtx.fillStyle = '#00ff66';
+  mapCtx.beginPath();
+  mapCtx.arc(player.x * scale, player.y * scale, 3, 0, Math.PI * 2);
+  mapCtx.fill();
+  mapCtx.strokeStyle = '#00ff66';
+  mapCtx.beginPath();
+  mapCtx.moveTo(player.x * scale, player.y * scale);
+  mapCtx.lineTo((player.x + Math.cos(player.dir) * 1.5) * scale, (player.y + Math.sin(player.dir) * 1.5) * scale);
+  mapCtx.stroke();
+}
+
+// ---------- HUD update ----------
+function updateHud() {
+  document.getElementById('health').textContent = Math.ceil(player.health);
+  document.getElementById('ammo').textContent = player.ammo + '/' + reserveAmmo;
+  document.getElementById('armor').textContent = Math.ceil(player.armor);
+}
+
+// ---------- Game loop ----------
+let lastTime = performance.now();
+function gameLoop() {
+  const now = performance.now();
+  let dt = (now - lastTime) / 1000;
+  dt = Math.min(dt, 0.05);
+  lastTime = now;
+
+  if (!gameOver) {
+    update(dt);
+  }
+  render(dt);
+  requestAnimationFrame(gameLoop);
+}
+
+function update(dt) {
+  // mouse look
+  if (mouseDX !== 0) {
+    player.dir += mouseDX * 0.0022;
+    mouseSwayX = Math.max(-15, Math.min(15, -mouseDX * 0.5));
+    mouseDX = 0;
+  }
+  mouseSwayX *= 0.85;
+
+  // movement
+  const forward = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0);
+  const strafe = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
+  const running = keys['ShiftLeft'] || keys['ShiftRight'];
+  let speed = player.speed * (running ? player.runMult : 1) * dt;
+
+  const moveX = Math.cos(player.dir) * forward + Math.cos(player.dir + Math.PI / 2) * strafe;
+  const moveY = Math.sin(player.dir) * forward + Math.sin(player.dir + Math.PI / 2) * strafe;
+  const mag = Math.hypot(moveX, moveY);
+  let dx = 0, dy = 0;
+  if (mag > 0) {
+    dx = (moveX / mag) * speed;
+    dy = (moveY / mag) * speed;
+  }
+
+  tryMove(dx, dy);
+
+  // bob
+  if (mag > 0) {
+    bobPhase += dt * (running ? 14 : 9);
+    bobOffset = Math.sin(bobPhase) * 6;
+  } else {
+    bobOffset *= 0.9;
+  }
+
+  // firing
+  if (firing) fireWeapon();
+
+  // enemies
+  for (const e of enemies) e.update(dt);
+
+  updateHud();
+}
+
+function tryMove(dx, dy) {
+  const r = player.radius;
+  // try x
+  if (tileAt(player.x + dx + Math.sign(dx) * r, player.y) === 0) {
+    player.x += dx;
+  }
+  if (tileAt(player.x, player.y + dy + Math.sign(dy) * r) === 0) {
+    player.y += dy;
+  }
+}
+
+function render(dt) {
+  ctx.clearRect(0, 0, W, H);
+  drawBackground();
+  castRays();
+  drawSprites();
+  drawWeapon(dt);
+  drawMinimap();
+}
+
+// ---------- Start ----------
+spawnEnemies(10);
+updateHud();
+requestAnimationFrame(gameLoop);
+
+})();
+</script>
+</body>
+</html>
